@@ -104,6 +104,25 @@
 
   const urlOf=img=>img.currentSrc || img.src;
 
+  // Dynamically measure X's sticky top header (53px on Home/Profile, ~106px on Search)
+  function stickyHeaderBottom(col){
+    let b=54;
+    const tablist=col.querySelector('[role="tablist"]');
+    if(tablist){
+      const r=tablist.getBoundingClientRect();
+      if(r.top>=0 && r.bottom>b && r.bottom<220) b=Math.ceil(r.bottom);
+    }
+    const first=col.firstElementChild?.firstElementChild;
+    if(first){
+      const cs=getComputedStyle(first);
+      if(cs.position==='sticky'||cs.position==='fixed'){
+        const r=first.getBoundingClientRect();
+        if(r.top>=0 && r.bottom>b && r.bottom<220) b=Math.ceil(r.bottom);
+      }
+    }
+    return b;
+  }
+
   // Compute the exact visible clip rectangle of an image by intersecting every overflow-clipping ancestor
   // (e.g. X horizontal carousels, tweetPhoto wrappers, primaryColumn, and sticky top header).
   function clipRectOf(img){
@@ -125,9 +144,9 @@
       }
       el=el.parentElement;
     }
-    // Keep overlays below X's sticky top tab header (~53px) when inside the main timeline column
-    if(img.closest('[data-testid="primaryColumn"]')){
-      top=Math.max(top,54);
+    const col=img.closest('[data-testid="primaryColumn"]');
+    if(col){
+      top=Math.max(top,stickyHeaderBottom(col));
       if(bottom<=top) return null;
     }
     return {left,top,right,bottom,imgRect:r};

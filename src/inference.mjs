@@ -76,7 +76,8 @@ function estimatePose(kp, boxes){
   };
   const sh=avg(5,6), hip=avg(11,12), knee=avg(13,14), ank=avg(15,16);
   if(!sh && !hip) return boxes.length?'特写':'';
-  if(hip && boxes.some(b=>(b.y+b.b)/2 < hip.y + 0.05)) return '抬脚';
+  const raisedKp=[15,16,17,20].some(k=>kp[k] && kp[k].s>=0.32 && hip && kp[k].y < hip.y + 0.05);
+  if(hip && (boxes.some(b=>(b.y+b.b)/2 < hip.y + 0.05) || raisedKp)) return '抬脚';
   if(sh && hip && Math.abs(sh.x-hip.x) > Math.abs(sh.y-hip.y)*1.12) return '躺卧';
   if(hip && knee && ank){
     if(knee.y >= hip.y + 0.08 && Math.abs(ank.y-knee.y) < 0.14) return '跪姿';
