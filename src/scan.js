@@ -100,7 +100,7 @@
   let version=0,wantGPU=false,gpuActive=false,testingGPU=false,elapsed=0,galCollapsed=false,noticeTimer=0;
   const records=new Map(), extra=new Set(), retry=new Set();
   const hitOrder=[], hitSet=new Set(), tileMap=new Map();
-  let items=[],liveMap=new Map(),activeKey=null,previewKey=null,paused=false,busy=false,closed=false,timer,frame;
+  let items=[],liveMap=new Map(),activeKey=null,previewKey=null,pendingJump=null,jumpTimer=0,paused=false,busy=false,closed=false,timer,frame;
 
   const urlOf=img=>img.currentSrc || img.src;
 
@@ -158,9 +158,18 @@
       const key=new URL(url).pathname.replace(/\.(jpe?g|webp|png|avif)$/i,'');
       const old=records.get(key);
       const post=postURL(img)||old?.post||'';
-      records.set(key,{url:old?.url||url,post});
+      const y=Math.round(window.scrollY+rect.top);
+      records.set(key,{url:old?.url||url,post,y});
       if(!liveMap.has(key))liveMap.set(key,img);
       items.push({img,url,key});
+    }
+    if(pendingJump && liveMap.has(pendingJump.key)){
+      const targetImg=liveMap.get(pendingJump.key);
+      clearTimeout(jumpTimer);
+      pendingJump=null;
+      if(targetImg && targetImg.isConnected){
+        targetImg.scrollIntoView({block:'center',inline:'nearest',behavior:'smooth'});
+      }
     }
     update();pump();
   }
@@ -256,16 +265,35 @@
 
   function focusHit(key){
     activeKey=key;
+    clearTimeout(jumpTimer);
+    pendingJump=null;
     const tile=tileMap.get(key);
     if(tile && !galCollapsed)tile.scrollIntoView({block:'nearest',behavior:'smooth'});
-    const img=liveMap.get(key);
-    if(img && img.isConnected && clipRectOf(img)){
-      if(previewKey)openPreview(key);
-      else img.scrollIntoView({block:'center',inline:'nearest',behavior:'smooth'});
-    } else if(img && img.isConnected){
-      img.scrollIntoView({block:'center',inline:'nearest',behavior:'smooth'});
-    } else {
+    if(previewKey){
       openPreview(key);
+      update();
+      return;
+    }
+    const img=liveMap.get(key);
+    if(img && img.isConnected){
+      img.scrollIntoView({block:'center',inline:'nearest',behavior:'smooth'});
+      update();
+      return;
+    }
+    // X virtual-scrolled this tweet out of DOM: jump directly back to its recorded Y position
+    // so X's virtualizer immediately re-mounts it, then snap dead-center onto the image.
+    const rec=records.get(key);
+    if(rec && typeof rec.y==='number'){
+      pendingJump={key, y:rec.y, deadline:Date.now()+2600};
+      window.scrollTo({top:Math.max(0,rec.y-Math.round(innerHeight*0.35)), behavior:'auto'});
+      const poll=()=>{
+        if(closed || !pendingJump || pendingJump.key!==key) return;
+        collect();
+        if(!pendingJump || pendingJump.key!==key) return;
+        if(Date.now()<pendingJump.deadline) jumpTimer=setTimeout(poll,180);
+        else pendingJump=null;
+      };
+      jumpTimer=setTimeout(poll,120);
     }
     update();
   }
@@ -406,7 +434,7 @@
     refresh();
   };
   function close(){
-    closed=true;closePreview();clearTimeout(noticeTimer);observer.disconnect();events.abort();clearTimeout(timer);cancelAnimationFrame(frame);
+    closed=true;closePreview();clearTimeout(noticeTimer);clearTimeout(jumpTimer);pendingJump=null;observer.disconnect();events.abort();clearTimeout(timer);cancelAnimationFrame(frame);
     host.remove();delete globalThis.xfeet;
   }
   $('#close').onclick=close;
