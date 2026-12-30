@@ -5,20 +5,19 @@ ort.env.wasm.numThreads=threads;
 ort.env.wasm.proxy=false;
 ort.env.wasm.wasmPaths=new URL('./',import.meta.url).href;
 
-// Stage 1: Fast RTMW whole-body pose (256x192, ~0.3s in 3-thread WASM)
+// Stage 1: Fast RTMW whole-body pose (256x192)
 const PW=192, PH=256, P_PIXELS=PW*PH;
 const poseCanvas=new OffscreenCanvas(PW,PH);
 const poseCtx=poseCanvas.getContext('2d',{willReadFrequently:true});
 const P_MEAN=[123.675,116.28,103.53], P_STD=[58.395,57.12,57.375];
-// Only decode the 15 body+foot keypoints we actually use (nose, shoulders, hips, knees, ankles, 6 foot points)
 const KP_IDS=[0,5,6,11,12,13,14,15,16,17,18,19,20,21,22];
 
-// Stage 2: Lazy-loaded FootYOLO-320 specialist (only runs on foot-only close-ups, borderline pose, or manual review)
+// Stage 2: Lazy-loaded FootYOLO-320 specialist
 const S=320, F_PIXELS=S*S;
 const footCanvas=new OffscreenCanvas(S,S);
 const footCtx=footCanvas.getContext('2d',{willReadFrequently:true});
 
-let poseSession=null, footSession=null, backend=null, failedGPU=false;
+let poseSession=null, footSession=null, backend=null, failedGPU=false, fellBackThisRun=false;
 
 async function selectBackend(gpu){
   const next=gpu && !failedGPU && navigator.gpu?'webgpu':'wasm';
@@ -43,13 +42,13 @@ async function runSession(kind, inputName, tensor){
     const first=Object.values(outputs)[0];
     if(!first.data.every(Number.isFinite) || !first.data.some(v=>v!==0)){
       for(const t of Object.values(outputs))t.dispose();
-      throw Error('模型输出异常');
+      throw Error('加速结果异常');
     }
     return outputs;
   } catch(error) {
     if(backend==='wasm') throw error;
-    console.warn('WebGPU failed, switching to WASM',error);
     failedGPU=true;
+    fellBackThisRun=true;
     backend='wasm';
     if(poseSession)await poseSession.release().catch(()=>{});
     if(footSession)await footSession.release().catch(()=>{});
@@ -98,7 +97,6 @@ async function runPose(img){
   const data=new Float32Array(3*P_PIXELS);
   for(let i=0;i<P_PIXELS;i++){
     const o=i<<2;
-    // RTMW expects BGR normalized by ImageNet mean/std
     data[i]=(rgba[o+2]-P_MEAN[0])/P_STD[0];
     data[i+P_PIXELS]=(rgba[o+1]-P_MEAN[1])/P_STD[1];
     data[i+2*P_PIXELS]=(rgba[o]-P_MEAN[2])/P_STD[2];
@@ -151,7 +149,7 @@ async function runPose(img){
 
 function decodeYolo(output,w,h,left,top,thresh){
   const [batch,channels,n]=output.dims;
-  if(batch!==1 || channels!==5 || !n) throw Error('模型输出格式应为 [1,5,N]');
+  if(batch!==1 || channels!==5 || !n) throw Error('模型格式不匹配');
   const data=output.data, boxes=[];
   const clamp=x=>Math.min(1,Math.max(0,x));
   for(let i=0;i<n;i++){
@@ -207,23 +205,22 @@ async function runYolo(img, start, thresh){
 }
 
 async function detect({url,lower,gpu}){
+  fellBackThisRun=false;
+  const gpuUnsupported=!!(gpu && (failedGPU || !navigator.gpu));
   const response=await fetch(url,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
     signal:AbortSignal.timeout(18000)});
-  if(!response.ok) throw Error('图片读取失败 HTTP '+response.status);
+  if(!response.ok) throw Error('图片加载失败');
   const img=await createImageBitmap(await response.blob());
   try{
     await selectBackend(gpu);
     const t=performance.now();
     let boxes=[], peak=0, pose='';
     if(lower){
-      // Manual review pass: run FootYOLO specialist on lower-half crop
       const y=await runYolo(img, Math.floor(img.height/2), 0.45);
       boxes=y.boxes; peak=y.peak;
     } else {
-      // Stage 1: Fast RTMW whole-body pose (~0.3s)
       const p=await runPose(img);
       boxes=p.boxes; peak=p.peak; pose=p.pose;
-      // Stage 2: Only invoke FootYOLO when pose missed AND it's not a clear upper-body-only selfie
       const needYolo=!boxes.length && (p.upper < 0.48 || p.peak >= 0.28);
       if(needYolo){
         const y=await runYolo(img, 0, 0.45);
@@ -232,8 +229,12 @@ async function detect({url,lower,gpu}){
         if(boxes.length && !pose) pose='特写';
       }
     }
-    const engineLabel=backend==='webgpu'?'WebGPU 姿态+检测':'CPU · '+threads+' 线程 · 姿态';
-    return {boxes, peak, pose, ms:Math.round(performance.now()-t), backend:engineLabel};
+    return {
+      boxes, peak, pose,
+      ms:Math.round(performance.now()-t),
+      gpuActive:backend==='webgpu',
+      gpuFallback:fellBackThisRun || gpuUnsupported,
+    };
   }finally{img.close()}
 }
 
