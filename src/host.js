@@ -1,6 +1,6 @@
 let single=false,worker, idle, serial=Promise.resolve();
 function release(){worker?.terminate();worker=null}
-function detect({url,lower,gpu}){
+  function detect({url,lower,gpu,precise}){
   clearTimeout(idle);
   worker ??= new Worker(single?'inference.mjs?single':'inference.mjs',{type:'module'});
   return new Promise(resolve=>{
@@ -15,11 +15,11 @@ function detect({url,lower,gpu}){
     worker.onmessage=e=>{
       if(e.data.retrySingle && !single){
         single=true;clearTimeout(timer);release();
-        resolve(detect({url,lower,gpu}));return;
+        resolve(detect({url,lower,gpu,precise}));return;
       }
       finish(e.data);
     };
-    worker.postMessage({url,lower,gpu});
+    worker.postMessage({url,lower,gpu,precise});
   });
 }
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{

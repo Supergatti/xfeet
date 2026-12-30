@@ -27,7 +27,7 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
   if(!/^https:\/\/pbs\.twimg\.com\/media\/[\w.-]+(?:\?[^#]*)?$/.test(m.url)){
     reply({error:'不支持的图片地址'});return;
   }
-  ensureHost().then(()=>chrome.runtime.sendMessage({to:'model',url:m.url,lower:m.lower===true,gpu:m.gpu===true}))
+  ensureHost().then(()=>chrome.runtime.sendMessage({to:'model',url:m.url,lower:m.lower===true,gpu:m.gpu===true,precise:m.precise===true}))
     .then(reply).catch(e=>reply({error:e.message}));
   return true;
 });

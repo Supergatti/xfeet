@@ -205,7 +205,7 @@ async function runYolo(img, start, thresh){
   }
 }
 
-async function detect({url,lower,gpu}){
+async function detect({url,lower,gpu,precise}){
   fellBackThisRun=false;
   const gpuUnsupported=!!(gpu && (failedGPU || !navigator.gpu));
   const response=await fetch(url,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
@@ -222,11 +222,20 @@ async function detect({url,lower,gpu}){
     } else {
       const p=await runPose(img);
       boxes=p.boxes; peak=p.peak; pose=p.pose;
-      const needYolo=!boxes.length && (p.upper < 0.48 || p.peak >= 0.28);
+      const needYolo=precise || (!boxes.length && (p.upper < 0.48 || p.peak >= 0.28));
       if(needYolo){
-        const y=await runYolo(img, 0, 0.45);
-        boxes=y.boxes;
+        const y=await runYolo(img, 0, precise ? 0.40 : 0.45);
+        for(const b of y.boxes){
+          if(!boxes.some(k=>overlap(k,b)>0.5)) boxes.push(b);
+        }
         peak=Math.max(peak, y.peak);
+        if(precise && !boxes.length && img.height >= 240){
+          const y2=await runYolo(img, Math.floor(img.height/2), 0.42);
+          for(const b of y2.boxes){
+            if(!boxes.some(k=>overlap(k,b)>0.5)) boxes.push(b);
+          }
+          peak=Math.max(peak, y2.peak);
+        }
         if(boxes.length && !pose) pose='特写';
       }
     }

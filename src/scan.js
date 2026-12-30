@@ -77,7 +77,7 @@
     <div class="gal-head">
       <span id="galTitle">发现 0 张</span>
       <div class="gal-actions">
-        <button id="review" title="对当前页图片做放大复查">深度</button>
+        <button id="modeBtn" title="切换快速模式（流畅）或精准模式（双模型更全面）">快速模式</button>
         <button id="restart" title="重新扫描当前页">重扫</button>
         <button id="clear" title="清空列表">清空</button>
         <button id="toggleGal">收起</button>
@@ -97,34 +97,27 @@
   </div>`;
 
   const $=q=>root.querySelector(q), results=new Map(), events=new AbortController();
-  let version=0,wantGPU=false,gpuActive=false,testingGPU=false,elapsed=0,galCollapsed=false,noticeTimer=0;
-  const records=new Map(), extra=new Set(), retry=new Set();
+  let version=0,wantGPU=false,gpuActive=false,testingGPU=false,precise=false,elapsed=0,galCollapsed=false,noticeTimer=0;
+  const records=new Map(), retry=new Set();
   const hitOrder=[], hitSet=new Set(), tileMap=new Map();
   let items=[],liveMap=new Map(),activeKey=null,previewKey=null,pendingJump=null,jumpTimer=0,paused=false,busy=false,closed=false,timer,frame;
 
   const urlOf=img=>img.currentSrc || img.src;
 
-  // Dynamically measure X's sticky top header (53px on Home/Profile, ~106px on Search)
-  function stickyHeaderBottom(col){
-    let b=54;
-    const tablist=col.querySelector('[role="tablist"]');
-    if(tablist){
-      const r=tablist.getBoundingClientRect();
-      if(r.top>=0 && r.bottom>b && r.bottom<220) b=Math.ceil(r.bottom);
-    }
-    const first=col.firstElementChild?.firstElementChild;
-    if(first){
-      const cs=getComputedStyle(first);
-      if(cs.position==='sticky'||cs.position==='fixed'){
-        const r=first.getBoundingClientRect();
-        if(r.top>=0 && r.bottom>b && r.bottom<220) b=Math.ceil(r.bottom);
+  // Dynamically measure any sticky top header (search bar + 热门/最新 tablist) overlapping this photo horizontally.
+  function stickyHeaderBottom(imgRect){
+    let b=0;
+    for(const el of document.querySelectorAll('[role="tablist"], [data-testid="SearchBox_Search_Input"]')){
+      const r=el.getBoundingClientRect();
+      if(r.width>40 && r.height>10 && r.top>=-6 && r.bottom>b && r.bottom<220 && r.right>imgRect.left && r.left<imgRect.right){
+        b=Math.ceil(r.bottom)+1;
       }
     }
     return b;
   }
 
   // Compute the exact visible clip rectangle of an image by intersecting every overflow-clipping ancestor
-  // (e.g. X horizontal carousels, tweetPhoto wrappers, primaryColumn, and sticky top header).
+  // plus any sticky top bar (Search bar / 热门-最新 tabs) directly above the photo.
   function clipRectOf(img){
     const r=img.getBoundingClientRect();
     let left=Math.max(0,r.left), top=Math.max(0,r.top), right=Math.min(innerWidth,r.right), bottom=Math.min(innerHeight,r.bottom);
@@ -144,9 +137,9 @@
       }
       el=el.parentElement;
     }
-    const col=img.closest('[data-testid="primaryColumn"]');
-    if(col){
-      top=Math.max(top,stickyHeaderBottom(col));
+    const headerBottom=stickyHeaderBottom(r);
+    if(headerBottom>0){
+      top=Math.max(top,headerBottom);
       if(bottom<=top) return null;
     }
     return {left,top,right,bottom,imgRect:r};
@@ -347,8 +340,8 @@
     $('#bar').classList.toggle('loading', testingGPU || (busy && !results.size));
     $('#barFill').style.width=(total?Math.round((results.size/total)*100):0)+'%';
     $('#prev').disabled=$('#next').disabled=!hitOrder.length;
-    $('#review').textContent=extra.size?'查找 '+extra.size:'深度';
-    $('#review').disabled=!!extra.size||!items.length;
+    $('#modeBtn').textContent=precise?'精准模式':'快速模式';
+    $('#modeBtn').style.color=precise?'#6df7d4':'';
     updateAccel();
     appendTiles();
     if(previewKey && !$('#modal').hidden && results.has(previewKey))openPreview(previewKey);
@@ -359,14 +352,13 @@
     if(busy||paused||closed)return;
     const pending=items.filter(i=>(!results.has(i.key)||retry.has(i.key))&&i.img.isConnected);
     const next=pending.find(i=>visible(i.img)) || pending[0];
-    const lower=!next;
-    const key=next?.key||extra.values().next().value;
+    const key=next?.key;
     if(!key){if(testingGPU){testingGPU=false;update()}return}
     const url=records.get(key).url;
     const requestVersion=version;
     busy=true;update();
     try{
-      const data=await chrome.runtime.sendMessage({to:'background',url,lower,gpu:wantGPU});
+      const data=await chrome.runtime.sendMessage({to:'background',url,lower:false,gpu:wantGPU,precise});
       if(closed||version!==requestVersion)return;
       if(!data||data.error)throw Error(data?.error||'请重载扩展后重试');
       if(testingGPU){
@@ -399,7 +391,7 @@
         results.set(key,{...results.get(key),error:e.message});
       }
     }finally{
-      if(version===requestVersion)(lower?extra:retry).delete(key);
+      if(version===requestVersion)retry.delete(key);
       busy=false;if(!closed){update();pump()}
     }
   }
@@ -425,7 +417,7 @@
   const observer=new MutationObserver(schedule);
   observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['src','srcset']});
   function refresh(){
-    version++;retry.clear();extra.clear();paused=false;$('#pause').textContent='暂停';
+    version++;retry.clear();paused=false;$('#pause').textContent='暂停';
     for(const item of items)retry.add(item.key);
     collect();
   }
@@ -458,9 +450,10 @@
   }
   $('#close').onclick=close;
   $('#restart').onclick=refresh;
-  $('#review').onclick=()=>{
-    for(const item of items)extra.add(item.key);
-    paused=false;$('#pause').textContent='暂停';update();pump();
+  $('#modeBtn').onclick=()=>{
+    precise=!precise;
+    showNotice(precise?'已切换为精准模式（双模型深度扫描）':'已切换为快速模式（流畅高速）');
+    refresh();
   };
   $('#prev').onclick=()=>move(-1);
   $('#next').onclick=()=>move(1);
