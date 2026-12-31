@@ -6,6 +6,11 @@
   root.innerHTML=`<style>
   :host{all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;color-scheme:dark;font:13px "Segoe UI","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif}
   aside{pointer-events:auto;position:fixed;right:16px;top:16px;width:min(336px,calc(100vw - 32px));max-height:calc(100vh - 32px);display:flex;flex-direction:column;padding:13px 14px;background:rgba(16,19,26,.94);color:#f4f7fb;box-shadow:0 18px 48px rgba(0,0,0,.6);border:1px solid rgba(255,255,255,.11);border-radius:16px;backdrop-filter:blur(16px);box-sizing:border-box}
+  aside[hidden]{display:none}
+  #miniBall{pointer-events:auto;position:fixed;right:18px;bottom:24px;height:44px;min-width:44px;padding:0 13px;border-radius:999px;background:rgba(16,19,26,.94);border:1.5px solid rgba(74,242,200,.48);color:#f4f7fb;box-shadow:0 12px 32px rgba(0,0,0,.58),0 0 14px rgba(74,242,200,.16);backdrop-filter:blur(14px);display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:grab;user-select:none;font:700 13px system-ui;font-variant-numeric:tabular-nums;transition:border-color .15s,box-shadow .15s,transform .12s}
+  #miniBall:hover{border-color:#4af2c8;box-shadow:0 12px 34px rgba(0,0,0,.65),0 0 18px rgba(74,242,200,.32);transform:scale(1.04)}
+  #miniBall:active{cursor:grabbing;transform:scale(.98)}
+  #miniBall[hidden]{display:none}
   header{display:flex;align-items:center;gap:6px;cursor:grab;user-select:none;flex:none}
   header:active{cursor:grabbing}
   .brand{display:flex;align-items:center;gap:7px;margin-right:auto}
@@ -29,6 +34,12 @@
   .notice[hidden]{display:none}
   .box{position:fixed;box-sizing:border-box;border:2px solid #4af2c8;background:#4af2c81c;border-radius:6px;box-shadow:0 0 0 1px rgba(4,12,16,.65)}
   .box.current{border:3px solid #ff8fb1;background:#ff8fb120}
+  .card-hit{position:fixed;box-sizing:border-box;border:2px solid rgba(74,242,200,.78);border-radius:12px;box-shadow:inset 0 0 0 1px rgba(4,12,16,.45),0 0 10px rgba(74,242,200,.24);pointer-events:none}
+  .card-hit.current{border-color:#ff8fb1;box-shadow:inset 0 0 0 1px rgba(4,12,16,.45),0 0 14px rgba(255,143,177,.35)}
+  .edge-arrow{position:fixed;pointer-events:auto;cursor:pointer;width:24px;height:24px;min-width:0;padding:0;border-radius:999px;border:1.5px solid #4af2c8;background:rgba(9,13,20,.88);color:#6df7d4;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;line-height:1;box-shadow:0 4px 12px rgba(0,0,0,.55);transition:transform .12s,background .12s,color .12s}
+  .edge-arrow:hover{background:#4af2c8;color:#052018;transform:scale(1.12)}
+  .edge-arrow.current{border-color:#ff8fb1;color:#ff9ec0}
+  .edge-arrow.current:hover{background:#ff8fb1;color:#230712}
   .gal-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:10px;padding-top:9px;border-top:1px solid rgba(255,255,255,.08);font-size:12px;color:#cfd6e2;flex:none}
   .gal-actions{display:flex;align-items:center;gap:4px}
   .gal-actions button{height:24px;font-size:11px;padding:0 7px;border-radius:6px}
@@ -65,6 +76,7 @@
       <div class="brand"><span class="dot" id="orb"></span><strong>xfeet</strong></div>
       <button id="accel" class="accel" title="切换显卡加速 / 标准模式">⚡ 尝试加速</button>
       <button id="pause" title="暂停或继续扫描">暂停</button>
+      <button id="minimize" title="最小化为悬浮球">−</button>
       <button id="close" title="关闭 (Esc)">×</button>
     </header>
     <div class="nav-row">
@@ -86,6 +98,7 @@
     </div>
     <div id="gallery"></div>
   </aside>
+  <button id="miniBall" type="button" hidden title="点击展开 xfeet（可拖动）"><span class="dot" id="miniOrb"></span><span id="miniCount">0</span></button>
   <div id="modal" hidden>
     <div class="m-bar">
       <span id="mTitle"></span>
@@ -98,8 +111,8 @@
   </div>`;
 
   const $=q=>root.querySelector(q), pageStates=new Map(), inferenceCache=new Map(), tileMap=new Map(), events=new AbortController();
-  let version=0,wantGPU=false,gpuActive=false,testingGPU=false,precise=false,elapsed=0,galCollapsed=false,noticeTimer=0;
-  let currentPageKey='',state=null;
+  let version=0,wantGPU=false,gpuActive=false,testingGPU=false,precise=false,elapsed=0,galCollapsed=false,minimized=false,noticeTimer=0;
+  let currentPageKey='',state=null,lastHref=location.href,lastModalSig='';
   let items=[],liveMap=new Map(),previewKey=null,pendingJump=null,jumpTimer=0,paused=false,busy=false,closed=false,timer,frame,urlTimer;
 
   function createPageState(){
@@ -174,9 +187,49 @@
     return b;
   }
 
+  function activeModal(){
+    const modals=document.querySelectorAll('[aria-modal="true"], [role="dialog"]');
+    for(let i=modals.length-1;i>=0;i--){
+      const m=modals[i];
+      const mr=m.getBoundingClientRect();
+      if(mr.width<120 || mr.height<120) continue;
+      for(const img of m.querySelectorAll('img')){
+        if(/^https:\/\/pbs\.twimg\.com\/media\//.test(urlOf(img))) return m;
+      }
+    }
+    return null;
+  }
+
+  function fitModeOf(img, style, inModal){
+    if(style.opacity==='0'){
+      const bg=img.parentElement?.querySelector('div[style*="background-image"]') || img.previousElementSibling;
+      if(bg){
+        const bs=getComputedStyle(bg).backgroundSize;
+        if(bs==='contain' || bs==='cover') return bs;
+      }
+      if(inModal) return 'contain';
+      if(img.closest('[data-testid="tweetPhoto"]')) return 'cover';
+    }
+    if(style.objectFit==='cover' || style.objectFit==='contain') return style.objectFit;
+    return inModal ? 'contain' : style.objectFit;
+  }
+
+  function modalSignature(modal){
+    if(!modal) return '';
+    let sig='M';
+    for(const img of modal.querySelectorAll('img')){
+      const url=urlOf(img);
+      if(!/^https:\/\/pbs\.twimg\.com\/media\//.test(url)) continue;
+      const r=img.getBoundingClientRect();
+      if(r.width<20 || r.height<20 || r.right<=0 || r.left>=innerWidth || r.bottom<=0 || r.top>=innerHeight) continue;
+      sig+='|'+url.slice(-24)+':'+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+','+Math.round(r.height)+','+img.naturalWidth;
+    }
+    return sig;
+  }
+
   // Compute the exact visible clip rectangle of an image by intersecting every overflow-clipping ancestor
   // plus any sticky top bar (Search bar / 热门-最新 tabs) directly above the photo.
-  function clipRectOf(img){
+  function clipRectOf(img, inModal=false){
     const r=img.getBoundingClientRect();
     let left=Math.max(0,r.left), top=Math.max(0,r.top), right=Math.min(innerWidth,r.right), bottom=Math.min(innerHeight,r.bottom);
     if(right<=left || bottom<=top) return null;
@@ -195,10 +248,12 @@
       }
       el=el.parentElement;
     }
-    const headerBottom=stickyHeaderBottom(r);
-    if(headerBottom>0){
-      top=Math.max(top,headerBottom);
-      if(bottom<=top) return null;
+    if(!inModal){
+      const headerBottom=stickyHeaderBottom(r);
+      if(headerBottom>0){
+        top=Math.max(top,headerBottom);
+        if(bottom<=top) return null;
+      }
     }
     return {left,top,right,bottom,imgRect:r};
   }
@@ -224,17 +279,21 @@
     syncPage();
     items=[];
     liveMap=new Map();
+    const modal=activeModal();
     const cPrefix=precise?'1:':'0:';
     for(const img of document.images){
       const url=urlOf(img);
       if(!/^https:\/\/pbs\.twimg\.com\/media\//.test(url))continue;
+      const inModal=!!(modal && modal.contains(img));
       const rect=img.getBoundingClientRect();
       if(!rect.width||!rect.height)continue;
+      const inViewport=rect.right>0 && rect.left<innerWidth && rect.bottom>0 && rect.top<innerHeight;
+      if(inModal && !inViewport)continue;
       const key=new URL(url).pathname.replace(/\.(jpe?g|webp|png|avif)$/i,'');
       const old=state.records.get(key);
       const post=postURL(img)||old?.post||'';
-      const y=Math.round(window.scrollY+rect.top);
-      const x=Math.round(rect.left);
+      const y=inModal&&old?old.y:Math.round(window.scrollY+rect.top);
+      const x=inModal&&old?old.x:Math.round(rect.left);
       state.records.set(key,{url:old?.url||url,post,y,x});
       if(!state.results.has(key) && !state.retry.has(key)){
         const cached=inferenceCache.get(cPrefix+key);
@@ -243,8 +302,8 @@
           if(cached.boxes?.length) insertHitSorted(key);
         }
       }
-      if(!liveMap.has(key))liveMap.set(key,img);
-      items.push({img,url,key});
+      if(inModal || !liveMap.has(key)) liveMap.set(key,img);
+      if(!modal || inModal) items.push({img,url,key});
     }
     items.sort((a,b)=>compareHit(a.key,b.key));
     if(state.hitOrder.length>1) state.hitOrder.sort(compareHit);
@@ -265,14 +324,16 @@
     frame=requestAnimationFrame(()=>{
       frame=0;
       const layer=$('main');layer.replaceChildren();
+      const modal=activeModal();
       for(const key of state.hitOrder){
         const img=liveMap.get(key);
         if(!img || !img.isConnected || !img.naturalWidth)continue;
-        const clip=clipRectOf(img);
+        if(modal && !modal.contains(img))continue;
+        const clip=clipRectOf(img, !!modal);
         if(!clip)continue;
         const rect=clip.imgRect;
         const style=getComputedStyle(img);
-        const fit=style.opacity==='0' && img.closest('[data-testid="tweetPhoto"]')?'cover':style.objectFit;
+        const fit=fitModeOf(img, style, !!modal);
         let w=rect.width,h=rect.height;
         if(fit==='cover'||fit==='contain'){
           const scale=(fit==='cover'?Math.max:Math.min)(w/img.naturalWidth,h/img.naturalHeight);
@@ -280,14 +341,46 @@
         }
         const [px,py]=style.objectPosition.split(' ').map(v=>v.endsWith('%')?parseFloat(v)/100:.5);
         const ox=rect.left+(rect.width-w)*px,oy=rect.top+(rect.height-h)*py;
+        const isCurrent=key===state.activeKey;
+        let hasOffscreen=false;
+        const arrows=new Map();
         for(const box of state.results.get(key)?.boxes||[]){
-          const x=Math.max(clip.left,ox+w*box.x),y=Math.max(clip.top,oy+h*box.y);
-          const right=Math.min(clip.right,ox+w*box.r),bottom=Math.min(clip.bottom,oy+h*box.b);
-          if(right-x<8 || bottom-y<8)continue;
-          const div=document.createElement('div');
-          div.className=key===state.activeKey?'box current':'box';
-          div.style.cssText='left:'+x+'px;top:'+y+'px;width:'+(right-x)+'px;height:'+(bottom-y)+'px';
-          layer.append(div);
+          const bx0=ox+w*box.x, by0=oy+h*box.y, bx1=ox+w*box.r, by1=oy+h*box.b;
+          const x=Math.max(clip.left,bx0), y=Math.max(clip.top,by0);
+          const right=Math.min(clip.right,bx1), bottom=Math.min(clip.bottom,by1);
+          const visW=Math.max(0,right-x), visH=Math.max(0,bottom-y);
+          const fullArea=Math.max(1,(bx1-bx0)*(by1-by0));
+          const visRatio=(visW*visH)/fullArea;
+          if(visW>=18 && visH>=18 && visRatio>=0.35){
+            const div=document.createElement('div');
+            div.className=isCurrent?'box current':'box';
+            div.style.cssText='left:'+x+'px;top:'+y+'px;width:'+visW+'px;height:'+visH+'px';
+            layer.append(div);
+          } else {
+            hasOffscreen=true;
+            const cx=(bx0+bx1)/2, cy=(by0+by1)/2;
+            const clampX=Math.max(clip.left+16,Math.min(clip.right-16,cx));
+            const clampY=Math.max(clip.top+16,Math.min(clip.bottom-16,cy));
+            if(cx>clip.right || bx1>clip.right+4) arrows.set('R',{glyph:'→',ax:clip.right-16,ay:clampY});
+            else if(cx<clip.left || bx0<clip.left-4) arrows.set('L',{glyph:'←',ax:clip.left+16,ay:clampY});
+            else if(cy>clip.bottom || by1>clip.bottom+4) arrows.set('D',{glyph:'↓',ax:clampX,ay:clip.bottom-16});
+            else if(cy<clip.top || by0<clip.top-4) arrows.set('U',{glyph:'↑',ax:clampX,ay:clip.top+16});
+          }
+        }
+        if(hasOffscreen && clip.right-clip.left>=24 && clip.bottom-clip.top>=24){
+          const frameDiv=document.createElement('div');
+          frameDiv.className=isCurrent?'card-hit current':'card-hit';
+          frameDiv.style.cssText='left:'+clip.left+'px;top:'+clip.top+'px;width:'+(clip.right-clip.left)+'px;height:'+(clip.bottom-clip.top)+'px';
+          layer.append(frameDiv);
+          for(const {glyph,ax,ay} of arrows.values()){
+            const btn=document.createElement('button');
+            btn.type='button';
+            btn.className=isCurrent?'edge-arrow current':'edge-arrow';
+            btn.textContent=glyph;
+            btn.style.cssText='left:'+(ax-12)+'px;top:'+(ay-12)+'px';
+            btn.onclick=ev=>{ev.stopPropagation();state.activeKey=key;openPreview(key);update()};
+            layer.append(btn);
+          }
         }
       }
     });
@@ -439,6 +532,8 @@
     const total=new Set([...state.results.keys(), ...pending.map(i=>i.key)]).size;
     const curPos=state.activeKey?state.hitOrder.indexOf(state.activeKey):-1;
     $('#orb').classList.toggle('busy', busy && !paused);
+    $('#miniOrb').classList.toggle('busy', busy && !paused);
+    $('#miniCount').textContent=String(state.hitOrder.length);
     $('#position').textContent=curPos>=0?'第 '+(curPos+1)+' / '+state.hitOrder.length+' 张':state.hitOrder.length?'找到 '+state.hitOrder.length+' 张':busy||todo?'正在查找…':failCount>0&&okCount===0?'推理失败':okCount?'暂未发现':'等待图片';
     $('#galTitle').textContent='发现 '+state.hitOrder.length+' 张';
     const failText=failCount?' · 失败 '+failCount:'';
@@ -538,9 +633,40 @@
   $('#dragHead').addEventListener('pointerup',e=>{drag=null;try{$('#dragHead').releasePointerCapture(e.pointerId)}catch{}});
   $('#dragHead').addEventListener('pointercancel',()=>{drag=null});
 
+  // Draggable floating orb when minimized (distinguishes drag vs click-to-expand)
+  function setMinimized(v){
+    minimized=!!v;
+    $('#panel').hidden=minimized;
+    $('#miniBall').hidden=!minimized;
+  }
+  $('#minimize').onclick=()=>setMinimized(true);
+  let ballDrag=null;
+  $('#miniBall').addEventListener('pointerdown',e=>{
+    const ball=$('#miniBall'), r=ball.getBoundingClientRect();
+    ballDrag={sx:e.clientX, sy:e.clientY, ox:e.clientX-r.left, oy:e.clientY-r.top, w:r.width, h:r.height, moved:false};
+    ball.setPointerCapture(e.pointerId);
+  });
+  $('#miniBall').addEventListener('pointermove',e=>{
+    if(!ballDrag)return;
+    if(!ballDrag.moved && Math.hypot(e.clientX-ballDrag.sx, e.clientY-ballDrag.sy)>=6) ballDrag.moved=true;
+    if(!ballDrag.moved)return;
+    const ball=$('#miniBall');
+    const left=Math.max(8,Math.min(innerWidth-ballDrag.w-8, e.clientX-ballDrag.ox));
+    const top=Math.max(8,Math.min(innerHeight-ballDrag.h-8, e.clientY-ballDrag.oy));
+    ball.style.left=left+'px';ball.style.top=top+'px';ball.style.right='auto';ball.style.bottom='auto';
+  });
+  $('#miniBall').addEventListener('pointerup',e=>{
+    const wasMoved=ballDrag?.moved;
+    ballDrag=null;
+    try{$('#miniBall').releasePointerCapture(e.pointerId)}catch{}
+    if(!wasMoved) setMinimized(false);
+  });
+  $('#miniBall').addEventListener('pointercancel',()=>{ballDrag=null});
+
   const observer=new MutationObserver(schedule);
   observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['src','srcset']});
   function refresh(){
+    if(minimized) setMinimized(false);
     syncPage();
     version++;state.retry.clear();paused=false;$('#pause').textContent='暂停';
     const cPrefix=precise?'1:':'0:';
@@ -612,6 +738,17 @@
     } else return;
     e.preventDefault();e.stopPropagation();
   },opts);
-  urlTimer=setInterval(()=>{if(!closed && pageKeyOf()!==currentPageKey)collect()},350);
+  document.addEventListener('transitionend',()=>{if(activeModal())redraw()},opts);
+  urlTimer=setInterval(()=>{
+    if(closed)return;
+    const href=location.href;
+    const modal=activeModal();
+    const sig=modalSignature(modal);
+    if(pageKeyOf()!==currentPageKey || href!==lastHref || sig!==lastModalSig){
+      lastHref=href;
+      lastModalSig=sig;
+      collect();
+    }
+  },220);
   globalThis.xfeet={refresh};collect();
 })();

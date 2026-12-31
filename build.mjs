@@ -25,5 +25,7 @@ for(const file of ['ort.webgpu.bundle.min.mjs','ort-wasm-simd-threaded.jsep.wasm
 }
 copyFileSync(footModel,'extension/foot.onnx');
 copyFileSync(poseModel,'extension/pose.onnx');
-const totalMB = ((statSync('extension/foot.onnx').size + statSync('extension/pose.onnx').size) / 1e6).toFixed(1);
+const personModel = './models/yolox.onnx';
+if (existsSync(personModel)) copyFileSync(personModel,'extension/person.onnx');
+const totalMB = ((statSync('extension/foot.onnx').size + statSync('extension/pose.onnx').size + (existsSync('extension/person.onnx') ? statSync('extension/person.onnx').size : 0)) / 1e6).toFixed(1);
 console.log(`Built ${JSON.parse(readFileSync('extension/manifest.json')).name} (${useFull ? 'full FP32' : 'slim FP16+INT8'}, models ${totalMB} MB) in extension/`);

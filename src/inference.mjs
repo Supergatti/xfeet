@@ -5,6 +5,11 @@ ort.env.wasm.numThreads=threads;
 ort.env.wasm.proxy=false;
 ort.env.wasm.wasmPaths=new URL('./',import.meta.url).href;
 
+// Stage 0: YOLOX multi-person detector (640x640)
+const YS=640, Y_PIXELS=YS*YS;
+const personCanvas=new OffscreenCanvas(YS,YS);
+const personCtx=personCanvas.getContext('2d',{willReadFrequently:true});
+
 // Stage 1: Fast RTMW whole-body pose (256x192)
 const PW=192, PH=256, P_PIXELS=PW*PH;
 const poseCanvas=new OffscreenCanvas(PW,PH);
@@ -17,42 +22,69 @@ const S=320, F_PIXELS=S*S;
 const footCanvas=new OffscreenCanvas(S,S);
 const footCtx=footCanvas.getContext('2d',{willReadFrequently:true});
 
-let poseSession=null, footSession=null, backend=null, failedGPU=false, fellBackThisRun=false;
+let personSession=null, poseSession=null, footSession=null, personMissing=false, backend=null, failedGPU=false, fellBackThisRun=false;
+
+async function ensureWebGPUDevice(){
+  if(ort.env.webgpu.device || !navigator.gpu) return;
+  const adapter=await navigator.gpu.requestAdapter();
+  if(!adapter) throw Error('未检测到可用 WebGPU 适配器');
+  const requiredLimits={};
+  if(adapter.limits.maxStorageBuffersPerShaderStage>8){
+    requiredLimits.maxStorageBuffersPerShaderStage=Math.min(16, adapter.limits.maxStorageBuffersPerShaderStage);
+  }
+  if(adapter.limits.maxStorageBufferBindingSize){
+    requiredLimits.maxStorageBufferBindingSize=adapter.limits.maxStorageBufferBindingSize;
+  }
+  if(adapter.limits.maxBufferSize){
+    requiredLimits.maxBufferSize=adapter.limits.maxBufferSize;
+  }
+  ort.env.webgpu.device=await adapter.requestDevice({requiredLimits});
+}
+
+async function releaseAll(){
+  if(personSession)await personSession.release().catch(()=>{});
+  if(poseSession)await poseSession.release().catch(()=>{});
+  if(footSession)await footSession.release().catch(()=>{});
+  personSession=null;poseSession=null;footSession=null;
+}
 
 async function selectBackend(gpu){
   const next=gpu && !failedGPU && navigator.gpu?'webgpu':'wasm';
-  if(backend===next)return;
-  if(poseSession)await poseSession.release().catch(()=>{});
-  if(footSession)await footSession.release().catch(()=>{});
-  poseSession=null;footSession=null;
-  backend=next;
+  if(next==='webgpu'){
+    try{ await ensureWebGPUDevice(); }
+    catch{ failedGPU=true; fellBackThisRun=true; }
+  }
+  const actual=gpu && !failedGPU && navigator.gpu?'webgpu':'wasm';
+  if(backend===actual)return;
+  await releaseAll();
+  backend=actual;
 }
 
 async function runSession(kind, inputName, tensor){
   try {
-    let sess=kind==='pose'?poseSession:footSession;
+    let sess=kind==='person'?personSession:kind==='pose'?poseSession:footSession;
     if(!sess){
-      const file=kind==='pose'?'pose.onnx':'foot.onnx';
+      const file=kind==='person'?'person.onnx':kind==='pose'?'pose.onnx':'foot.onnx';
       sess=await ort.InferenceSession.create(new URL(file,import.meta.url).href,{
         executionProviders:backend==='webgpu'?['webgpu','wasm']:['wasm']
       });
-      if(kind==='pose')poseSession=sess; else footSession=sess;
+      if(kind==='person')personSession=sess; else if(kind==='pose')poseSession=sess; else footSession=sess;
     }
     const outputs=await sess.run({[inputName]:tensor});
-    const first=Object.values(outputs)[0];
-    if(!first.data.every(Number.isFinite) || !first.data.some(v=>v!==0)){
-      for(const t of Object.values(outputs))t.dispose();
-      throw Error('加速结果异常');
+    if(kind!=='person'){
+      const first=Object.values(outputs)[0];
+      if(!first.data.every(Number.isFinite) || !first.data.some(v=>v!==0)){
+        for(const t of Object.values(outputs))t.dispose();
+        throw Error('加速结果异常');
+      }
     }
     return outputs;
   } catch(error) {
-    if(backend==='wasm') throw Error((kind==='pose'?'姿态模型':'足部模型')+'运行失败：'+error.message);
+    if(backend==='wasm') throw Error((kind==='person'?'人体模型':kind==='pose'?'姿态模型':'足部模型')+'运行失败：'+error.message);
     failedGPU=true;
     fellBackThisRun=true;
     backend='wasm';
-    if(poseSession)await poseSession.release().catch(()=>{});
-    if(footSession)await footSession.release().catch(()=>{});
-    poseSession=null;footSession=null;
+    await releaseAll();
     return runSession(kind,inputName,tensor);
   }
 }
@@ -87,13 +119,75 @@ function estimatePose(kp, boxes){
   return sh && hip ? '坐姿' : '';
 }
 
-async function runPose(img){
-  const ratio=Math.min(PW/img.width, PH/img.height);
-  const w=Math.max(1,Math.round(img.width*ratio)), h=Math.max(1,Math.round(img.height*ratio));
-  const left=(PW-w)>>1, top=(PH-h)>>1;
+async function runPersons(img){
+  if(personMissing) return [];
+  const scale=YS/Math.max(img.width, img.height);
+  const w=Math.max(1,Math.round(img.width*scale)), h=Math.max(1,Math.round(img.height*scale));
+  personCtx.fillStyle='#727272';
+  personCtx.fillRect(0,0,YS,YS);
+  personCtx.drawImage(img,0,0,img.width,img.height,0,0,w,h);
+  const rgba=personCtx.getImageData(0,0,YS,YS).data;
+  const data=new Float32Array(3*Y_PIXELS);
+  for(let i=0;i<Y_PIXELS;i++){
+    const o=i<<2;
+    data[i]=rgba[o+2];
+    data[i+Y_PIXELS]=rgba[o+1];
+    data[i+2*Y_PIXELS]=rgba[o];
+  }
+  const tensor=new ort.Tensor('float32',data,[1,3,YS,YS]);
+  let outputs;
+  try {
+    outputs=await runSession('person','input',tensor);
+    const dets=outputs.dets?.data, labels=outputs.labels?.data;
+    const count=outputs.dets?.dims?.[1] || 0;
+    const persons=[];
+    for(let i=0;i<count;i++){
+      if(Number(labels[i])!==0) continue;
+      const base=i*5;
+      const score=dets[base+4];
+      if(!(score>=0.32)) continue;
+      const x1=Math.max(0,Math.min(img.width, dets[base]/scale));
+      const y1=Math.max(0,Math.min(img.height, dets[base+1]/scale));
+      const x2=Math.max(0,Math.min(img.width, dets[base+2]/scale));
+      const y2=Math.max(0,Math.min(img.height, dets[base+3]/scale));
+      if(x2-x1>=16 && y2-y1>=16) persons.push({score, x1, y1, x2, y2});
+    }
+    persons.sort((a,b)=>b.score-a.score);
+    return persons.slice(0, 6);
+  } catch(e) {
+    if(!personSession && /404|fetch|ENOENT|Failed to fetch|not found/i.test(String(e))){
+      personMissing=true;
+      return [];
+    }
+    return [];
+  } finally {
+    tensor.dispose();
+    if(outputs) for(const t of Object.values(outputs)) t.dispose();
+  }
+}
+
+async function runPose(img, cropBox=null){
+  poseCtx.setTransform(1,0,0,1,0,0);
   poseCtx.fillStyle='#727272';
   poseCtx.fillRect(0,0,PW,PH);
-  poseCtx.drawImage(img,0,0,img.width,img.height,left,top,w,h);
+  let mapX, mapY;
+  if(cropBox){
+    const k=1.22*Math.max((cropBox.x2-cropBox.x1)/PW, (cropBox.y2-cropBox.y1)/PH);
+    const left=(cropBox.x1+cropBox.x2)/2 - (PW/2)*k;
+    const top=(cropBox.y1+cropBox.y2)/2 - (PH/2)*k;
+    poseCtx.setTransform(1/k, 0, 0, 1/k, -left/k, -top/k);
+    poseCtx.drawImage(img, 0, 0);
+    poseCtx.setTransform(1,0,0,1,0,0);
+    mapX=bx=>(left+(bx/2)*k)/img.width;
+    mapY=by=>(top+(by/2)*k)/img.height;
+  } else {
+    const ratio=Math.min(PW/img.width, PH/img.height);
+    const w=Math.max(1,Math.round(img.width*ratio)), h=Math.max(1,Math.round(img.height*ratio));
+    const left=(PW-w)>>1, top=(PH-h)>>1;
+    poseCtx.drawImage(img,0,0,img.width,img.height,left,top,w,h);
+    mapX=bx=>(bx/2-left)/w;
+    mapY=by=>(by/2-top)/h;
+  }
   const rgba=poseCtx.getImageData(0,0,PW,PH).data;
   const data=new Float32Array(3*P_PIXELS);
   for(let i=0;i<P_PIXELS;i++){
@@ -115,7 +209,7 @@ async function runPose(img){
       for(let i=0;i<xLen;i++){const v=xData[xOff+i]; if(v>mx){mx=v;bx=i}}
       let by=0, my=-1e9, yOff=k*yLen;
       for(let i=0;i<yLen;i++){const v=yData[yOff+i]; if(v>my){my=v;by=i}}
-      kp[k]={x:(bx/2-left)/w, y:(by/2-top)/h, s:Math.min(mx,my)};
+      kp[k]={x:mapX(bx), y:mapY(by), s:Math.min(mx,my)};
     }
     const clamp=v=>Math.min(1,Math.max(0,v));
     const boxes=[];
@@ -225,9 +319,25 @@ async function detect({url,lower,gpu,precise}){
       const y=await runYolo(img, Math.floor(img.height/2), 0.45);
       boxes=y.boxes; peak=y.peak;
     } else {
-      const p=await runPose(img);
-      boxes=p.boxes; peak=p.peak; pose=p.pose;
-      const needYolo=precise || (!boxes.length && (p.upper < 0.48 || p.peak >= 0.28));
+      const persons=await runPersons(img);
+      let upper=0;
+      if(persons.length){
+        for(const person of persons){
+          const p=await runPose(img, person);
+          if(p.peak>peak) peak=p.peak;
+          if(p.upper>upper) upper=p.upper;
+          if(!pose && p.pose) pose=p.pose;
+          for(const b of p.boxes){
+            if(!boxes.some(k=>overlap(k,b)>0.5)) boxes.push(b);
+          }
+        }
+      } else {
+        const p=await runPose(img, null);
+        boxes=p.boxes; peak=p.peak; upper=p.upper; pose=p.pose;
+      }
+      const needYolo=precise
+        || (!boxes.length && (upper < 0.48 || peak >= 0.28))
+        || (persons.length >= 2 && boxes.length < persons.length * 2);
       if(needYolo){
         const y=await runYolo(img, 0, precise ? 0.40 : 0.45);
         for(const b of y.boxes){
