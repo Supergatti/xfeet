@@ -4,3 +4,8 @@ models/
 
 *.pem
 *.crx
+*.zip
+*.bundle
+.env
+.env.*
+*.log

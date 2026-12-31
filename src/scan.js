@@ -1,6 +1,9 @@
 (()=>{
   if(globalThis.xfeet){globalThis.xfeet.refresh();return}
   const host=document.createElement('div');
+  const panelId='xfeet-panel-'+chrome.runtime.id;
+  document.getElementById(panelId)?.remove();
+  host.id=panelId;
   const root=host.attachShadow({mode:'closed'});
   document.documentElement.append(host);
   root.innerHTML=`<style>
@@ -73,7 +76,7 @@
   <main></main>
   <aside id="panel">
     <header id="dragHead">
-      <div class="brand"><span class="dot" id="orb"></span><strong>xfeet</strong></div>
+      <div class="brand"><span class="dot" id="orb"></span><strong>xfeet</strong><small>v${chrome.runtime.getManifest().version}</small></div>
       <button id="accel" class="accel" title="切换显卡加速 / 标准模式">⚡ 尝试加速</button>
       <button id="pause" title="暂停或继续扫描">暂停</button>
       <button id="minimize" title="最小化为悬浮球">−</button>
@@ -117,6 +120,7 @@
 
   function createPageState(){
     return {
+      precise,
       records:new Map(),
       results:new Map(),
       hitOrder:[],
@@ -133,6 +137,13 @@
     return p+s;
   }
   function cacheKeyOf(key, isPrecise){return (isPrecise?'1:':'0:')+key}
+  const imageSizes=new Map([['thumb',150],['small',680],['medium',1200],['large',2048],['orig',Infinity]]);
+  function imageSize(url){
+    const name=new URL(url).searchParams.get('name') || '';
+    const dims=/^(\d+)x(\d+)$/.exec(name);
+    if(dims)return Math.max(Number(dims[1]),Number(dims[2]));
+    return imageSizes.get(name) ?? 0;
+  }
   function compareHit(aKey, bKey){
     const a=state.records.get(aKey), b=state.records.get(bKey);
     const ay=a?.y ?? 1e12, by=b?.y ?? 1e12;
@@ -155,7 +166,6 @@
     pendingJump=null;
     closePreview();
     version++;
-    busy=false;
     items=[];
     liveMap=new Map();
     currentPageKey=nextKey;
@@ -163,6 +173,10 @@
     if(!state){
       state=createPageState();
       pageStates.set(nextKey,state);
+    }
+    if(state.precise!==precise){
+      state.precise=precise;
+      state.retry=new Set(state.records.keys());
     }
     tileMap.clear();
     const gal=$('#gallery');
@@ -274,6 +288,9 @@
     const u=new URL(a.href,location.href);
     return u.origin===location.origin && /\/status\/\d+/.test(u.pathname)?u.origin+u.pathname:'';
   }
+  function mediaKey(url){
+    return new URL(url).pathname.replace(/\.(jpe?g|webp|png|avif)$/i,'');
+  }
   function collect(){
     if(closed)return;
     syncPage();
@@ -289,35 +306,35 @@
       if(!rect.width||!rect.height)continue;
       const inViewport=rect.right>0 && rect.left<innerWidth && rect.bottom>0 && rect.top<innerHeight;
       if(inModal && !inViewport)continue;
-      const key=new URL(url).pathname.replace(/\.(jpe?g|webp|png|avif)$/i,'');
+      const key=mediaKey(url);
       const old=state.records.get(key);
       const post=postURL(img)||old?.post||'';
       const y=inModal&&old?old.y:Math.round(window.scrollY+rect.top);
       const x=inModal&&old?old.x:Math.round(rect.left);
-      state.records.set(key,{url:old?.url||url,post,y,x});
-      if(!state.results.has(key) && !state.retry.has(key)){
+      const size=imageSize(url);
+      const upgrade=old && url!==old.url && size>old.size;
+      const best=old && !upgrade ? old : {url,size};
+      state.records.set(key,{url:best.url,size:best.size,post,y,x});
+      // Keep queued keys even after X unmounts their images.
+      if(upgrade) state.retry.add(key);
+      if(!old && !state.retry.has(key)){
         const cached=inferenceCache.get(cPrefix+key);
-        if(cached){
-          state.results.set(key,cached);
-          if(cached.boxes?.length) insertHitSorted(key);
-        }
+        if(cached?.url===best.url){
+          state.results.set(key,cached.data);
+          if(cached.data.boxes.length) insertHitSorted(key);
+        }else state.retry.add(key);
       }
       if(inModal || !liveMap.has(key)) liveMap.set(key,img);
       if(!modal || inModal) items.push({img,url,key});
     }
     items.sort((a,b)=>compareHit(a.key,b.key));
     if(state.hitOrder.length>1) state.hitOrder.sort(compareHit);
-    if(pendingJump && liveMap.has(pendingJump.key)){
-      const targetImg=liveMap.get(pendingJump.key);
-      clearTimeout(jumpTimer);
-      pendingJump=null;
-      if(targetImg && targetImg.isConnected){
-        targetImg.scrollIntoView({block:'center',inline:'nearest',behavior:'smooth'});
-      }
-    }
     update();pump();
   }
-  function schedule(){clearTimeout(timer);timer=setTimeout(collect,160)}
+  function schedule(){
+    // Continuous scrolling must not postpone collection indefinitely.
+    if(timer==null)timer=setTimeout(()=>{timer=null;collect()},120);
+  }
 
   function redraw(){
     if(frame||closed||!state)return;
@@ -378,7 +395,7 @@
             btn.className=isCurrent?'edge-arrow current':'edge-arrow';
             btn.textContent=glyph;
             btn.style.cssText='left:'+(ax-12)+'px;top:'+(ay-12)+'px';
-            btn.onclick=ev=>{ev.stopPropagation();state.activeKey=key;openPreview(key);update()};
+            btn.onclick=ev=>{ev.stopPropagation();cancelJump();state.activeKey=key;openPreview(key);update()};
             layer.append(btn);
           }
         }
@@ -398,7 +415,7 @@
     acts.className='tile-acts';
     const zoom=document.createElement('button');
     zoom.className='act-btn';zoom.type='button';zoom.textContent='⤢';zoom.title='查看大图';
-    zoom.onclick=ev=>{ev.stopPropagation();state.activeKey=key;openPreview(key);update()};
+    zoom.onclick=ev=>{ev.stopPropagation();cancelJump();state.activeKey=key;openPreview(key);update()};
     const link=document.createElement('a');
     link.className='act-btn';link.textContent='↗';link.title=rec.post?'打开原帖':'打开原图';
     link.href=rec.post||rec.url;link.target='_blank';link.rel='noopener noreferrer';
@@ -425,6 +442,13 @@
         tile=createTile(key,rec);
         tileMap.set(key,tile);
       }
+      const link=tile.querySelector('a');
+      if(link && link.href!==(rec.post||rec.url)){
+        link.href=rec.post||rec.url;
+        link.title=rec.post?'打开原帖':'打开原图';
+      }
+      const thumb=tile.querySelector('img');
+      if(thumb && thumb.src!==rec.url)thumb.src=rec.url;
       const idxEl=tile.querySelector('.idx');
       const label='#'+(i+1);
       if(idxEl && idxEl.textContent!==label) idxEl.textContent=label;
@@ -468,44 +492,100 @@
   }
   function closePreview(){previewKey=null;$('#modal').hidden=true;$('#mImg').removeAttribute('src')}
 
-  function focusHit(key){
-    state.activeKey=key;
+  function cancelJump(){
     clearTimeout(jumpTimer);
     pendingJump=null;
+  }
+  function statusId(url){return url?.match(/\/status\/(\d+)/)?.[1]}
+  function focusHit(key){
+    cancelJump();
+    const rec=state.records.get(key);
+    if(!rec)return;
     const tile=tileMap.get(key);
     if(tile && !galCollapsed)tile.scrollIntoView({block:'nearest',behavior:'smooth'});
     if(previewKey){
+      state.activeKey=key;
       openPreview(key);
       update();
       return;
     }
-    const img=liveMap.get(key);
-    if(img && img.isConnected){
-      img.scrollIntoView({block:'center',inline:'nearest',behavior:'smooth'});
-      update();
-      return;
-    }
-    // X virtual-scrolled this tweet out of DOM: jump directly back to its recorded Y position
-    // so X's virtualizer immediately re-mounts it, then snap dead-center onto the image.
-    const rec=state.records.get(key);
-    if(rec && typeof rec.y==='number'){
-      pendingJump={key, y:rec.y, deadline:Date.now()+2600};
-      window.scrollTo({top:Math.max(0,rec.y-Math.round(innerHeight*0.35)), behavior:'auto'});
-      const poll=()=>{
-        if(closed || !pendingJump || pendingJump.key!==key) return;
-        collect();
-        if(!pendingJump || pendingJump.key!==key) return;
-        if(Date.now()<pendingJump.deadline) jumpTimer=setTimeout(poll,180);
-        else pendingJump=null;
-      };
-      jumpTimer=setTimeout(poll,120);
-    }
+    const jump=pendingJump={key};
+    const postId=statusId(rec.post), deadline=Date.now()+4000;
+    const original=new Map(Array.from(state.records,([id,r])=>[id,r.y]));
+    let lastGuess=null, lastTop=null, stable=0, lastImage=null;
+    state.activeKey=null;
     update();
+    function poll(){
+      if(closed || pendingJump!==jump)return;
+      syncPage();
+      if(pendingJump!==jump)return;
+      if(Date.now()>=deadline){
+        cancelJump();
+        showNotice('未能定位图片，时间线可能已变化。请点击缩略图的 ↗ 打开原帖或原图。');
+        update();
+        return;
+      }
+      // X can reuse a connected node for a different post. Verify its current identity.
+      const modal=activeModal();
+      let target=null,nearest=Infinity,shift=0;
+      for(const img of document.images){
+        if(!img.isConnected || (modal && !modal.contains(img)))continue;
+        const url=urlOf(img);
+        if(!url.startsWith('https://pbs.twimg.com/media/'))continue;
+        const id=mediaKey(url);
+        if(id!==key){
+          const old=original.get(id);
+          const distance=Math.abs(old-rec.y);
+          if(distance<nearest){
+            const r=img.getBoundingClientRect();
+            if(r.width && r.height){
+              nearest=distance;
+              shift=(window.scrollY||0)+r.top-old;
+            }
+          }
+          continue;
+        }
+        if(postId && statusId(postURL(img))!==postId)continue;
+        const r=img.getBoundingClientRect();
+        if(r.width && r.height){target=img;break}
+      }
+      if(target){
+        const rect=target.getBoundingClientRect();
+        if(target!==lastImage || lastTop===null || Math.abs(rect.top-lastTop)>3){
+          target.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+          stable=0;
+        }else{
+          const clip=clipRectOf(target,!!modal);
+          const visible=clip && clip.bottom-clip.top>=Math.min(80,rect.height*.5);
+          stable=visible?stable+1:0;
+          if(stable>=2){
+            cancelJump();
+            state.activeKey=key;
+            collect();
+            return;
+          }
+        }
+        lastImage=target;
+        lastTop=target.getBoundingClientRect().top;
+      }else{
+        lastImage=null;
+        stable=0;
+        // The saved coordinate is only a hint to remount a virtualized post.
+        const guess=Math.max(0,rec.y+shift-innerHeight*.35);
+        if(!modal && Number.isFinite(guess) && (lastGuess===null ||
+            (nearest<Infinity && Math.abs(guess-lastGuess)>48))){
+          lastGuess=guess;
+          window.scrollTo({top:guess,behavior:'instant'});
+        }
+      }
+      jumpTimer=setTimeout(poll,140);
+    }
+    poll();
   }
 
   function move(delta){
     if(!state.hitOrder.length)return;
-    const idx=state.activeKey?state.hitOrder.indexOf(state.activeKey):-1;
+    const idx=state.hitOrder.indexOf(pendingJump?.key ?? state.activeKey);
     const nextIdx=idx<0?(delta>0?0:state.hitOrder.length-1):(idx+delta+state.hitOrder.length)%state.hitOrder.length;
     focusHit(state.hitOrder[nextIdx]);
   }
@@ -521,20 +601,20 @@
 
   function update(){
     if(closed||!state)return;
-    const pending=items.filter(i=>!state.results.has(i.key)||state.retry.has(i.key));
-    const todo=new Set(pending.map(i=>i.key)).size;
+    const todo=state.retry.size;
     let okCount=0, failCount=0, lastError='';
-    for(const v of state.results.values()){
+    for(const [key,v] of state.results){
+      if(state.retry.has(key))continue;
       if(v && v.error){failCount++;lastError=v.error}
       else okCount++;
     }
-    const done=state.results.size;
-    const total=new Set([...state.results.keys(), ...pending.map(i=>i.key)]).size;
+    const done=okCount+failCount;
+    const total=done+todo;
     const curPos=state.activeKey?state.hitOrder.indexOf(state.activeKey):-1;
     $('#orb').classList.toggle('busy', busy && !paused);
     $('#miniOrb').classList.toggle('busy', busy && !paused);
     $('#miniCount').textContent=String(state.hitOrder.length);
-    $('#position').textContent=curPos>=0?'第 '+(curPos+1)+' / '+state.hitOrder.length+' 张':state.hitOrder.length?'找到 '+state.hitOrder.length+' 张':busy||todo?'正在查找…':failCount>0&&okCount===0?'推理失败':okCount?'暂未发现':'等待图片';
+    $('#position').textContent=pendingJump?'正在定位…':curPos>=0?'第 '+(curPos+1)+' / '+state.hitOrder.length+' 张':state.hitOrder.length?'找到 '+state.hitOrder.length+' 张':busy||todo?'正在查找…':failCount>0&&okCount===0?'推理失败':okCount?'暂未发现':'等待图片';
     $('#galTitle').textContent='发现 '+state.hitOrder.length+' 张';
     const failText=failCount?' · 失败 '+failCount:'';
     $('#count').textContent=paused?'已暂停':todo?'已扫描 '+okCount+' / '+total+' 张'+failText:done?'已扫描 '+okCount+' 张'+failText+' · 下滑继续':'滑动页面开始查找';
@@ -563,23 +643,30 @@
 
   async function pump(){
     if(busy||paused||closed||!state)return;
-    const pending=items.filter(i=>(!state.results.has(i.key)||state.retry.has(i.key))&&i.img.isConnected);
+    const pending=items.filter(i=>state.retry.has(i.key)&&i.img.isConnected);
     const next=pending.find(i=>visible(i.img)) || pending[0];
-    const key=next?.key;
+    const key=next?.key ?? state.retry.values().next().value;
     if(!key){if(testingGPU){testingGPU=false;update()}return}
     const rec=state.records.get(key);
     if(!rec)return;
     const url=rec.url;
     const targetPageKey=currentPageKey, targetState=state, requestVersion=version, requestPrecise=precise;
+    const current=()=>!closed && version===requestVersion && currentPageKey===targetPageKey
+      && targetState.records.get(key)?.url===url;
     busy=true;update();
     try{
+      if(!contextAlive()){close();return}
       const data=await chrome.runtime.sendMessage({to:'background',url,lower:false,gpu:wantGPU,precise:requestPrecise})
         .catch(e=>{throw Error('后台通信失败：'+e.message)});
-      if(closed)return;
+      if(!current())return;
       if(data?.error)throw Error(data.error);
       if(!Array.isArray(data?.boxes))throw Error('后台未返回检测结果，请重载扩展并刷新页面');
       const prev=targetState.results.get(key);
-      const boxes=[...data.boxes,...(prev?.boxes||[])].sort((a,b)=>b.score-a.score);
+      console.debug('[xfeet]',key,{precise:requestPrecise,gpu:data.gpuActive,verified:data.verified,
+        width:data.width,height:data.height,peak:data.peak,count:data.boxes.length});
+      const fast=requestPrecise && inferenceCache.get(cacheKeyOf(key,false));
+      const baseline=fast?.url===url?fast.data.boxes:[];
+      const boxes=[...data.boxes,...(prev?.boxes||[]),...baseline].sort((a,b)=>b.score-a.score);
       data.boxes=[];
       for(const a of boxes){
         if(!data.boxes.some(b=>{
@@ -589,9 +676,11 @@
       }
       data.peak=Math.max(data.peak,prev?.peak||0);
       data.pose=data.pose||prev?.pose||'';
-      inferenceCache.set(cacheKeyOf(key, requestPrecise), data);
-      if(version!==requestVersion || currentPageKey!==targetPageKey)return;
-      if(testingGPU){
+      inferenceCache.set(cacheKeyOf(key, requestPrecise), {url,data});
+      if(data.gpuFallback && wantGPU){
+        testingGPU=false;wantGPU=false;gpuActive=false;
+        showNotice('显卡加速不可用，已自动改用 CPU 完成本次检测');
+      }else if(testingGPU){
         testingGPU=false;
         if(data.gpuActive){gpuActive=true;showNotice('已开启显卡加速')}
         else {wantGPU=false;gpuActive=false;showNotice('当前浏览器暂不支持显卡加速，已保持标准模式')}
@@ -602,15 +691,19 @@
       if(data.boxes.length) insertHitSorted(key);
       elapsed=data.ms;
     }catch(e){
-      if(version===requestVersion && currentPageKey===targetPageKey){
+      if(current()){
         testingGPU=false;
         const msg=e?.message||String(e);
+        if(/extension context invalidated/i.test(msg) || !contextAlive()){
+          close();
+          return;
+        }
         console.warn('[xfeet] 推理失败:', key, msg);
         const prev=targetState.results.get(key);
         targetState.results.set(key,prev?.boxes?.length?prev:{error:msg});
       }
     }finally{
-      if(version===requestVersion && currentPageKey===targetPageKey) targetState.retry.delete(key);
+      if(current()) targetState.retry.delete(key);
       busy=false;if(!closed){update();pump()}
     }
   }
@@ -670,9 +763,10 @@
     syncPage();
     version++;state.retry.clear();paused=false;$('#pause').textContent='暂停';
     const cPrefix=precise?'1:':'0:';
-    for(const item of items){
-      inferenceCache.delete(cPrefix+item.key);
-      state.retry.add(item.key);
+    state.precise=precise;
+    for(const key of state.records.keys()){
+      inferenceCache.delete(cPrefix+key);
+      state.retry.add(key);
     }
     collect();
   }
@@ -696,15 +790,23 @@
   $('#clear').onclick=()=>{
     syncPage();
     closePreview();
-    const cPrefix=precise?'1:':'0:';
-    for(const key of state.records.keys()) inferenceCache.delete(cPrefix+key);
+    for(const key of state.records.keys()){
+      inferenceCache.delete(cacheKeyOf(key,true));
+      inferenceCache.delete(cacheKeyOf(key,false));
+    }
+    cancelJump();
     state.records.clear();state.results.clear();state.hitOrder.length=0;state.hitSet.clear();state.retry.clear();
     state.activeKey=null;state.scrollTop=0;
     tileMap.clear();
     $('#gallery').replaceChildren();
     refresh();
   };
+  function contextAlive(){
+    try{return !!globalThis.chrome?.runtime?.id && host.isConnected}
+    catch{return false}
+  }
   function close(){
+    if(closed)return;
     closed=true;closePreview();clearTimeout(noticeTimer);clearTimeout(jumpTimer);clearInterval(urlTimer);pendingJump=null;observer.disconnect();events.abort();clearTimeout(timer);cancelAnimationFrame(frame);
     host.remove();delete globalThis.xfeet;
   }
@@ -723,6 +825,9 @@
   $('#modal').onclick=e=>{if(e.target===$('#modal'))closePreview()};
   $('#pause').onclick=()=>{paused=!paused;$('#pause').textContent=paused?'继续':'暂停';update();pump()};
   const opts={signal:events.signal,capture:true};
+  for(const event of ['wheel','touchstart']){
+    window.addEventListener(event,()=>{if(pendingJump){cancelJump();update()}},opts);
+  }
   window.addEventListener('scroll',()=>{redraw();schedule()},opts);
   window.addEventListener('resize',()=>{redraw();schedule()},opts);
   window.addEventListener('popstate',()=>schedule(),opts);
@@ -741,6 +846,7 @@
   document.addEventListener('transitionend',()=>{if(activeModal())redraw()},opts);
   urlTimer=setInterval(()=>{
     if(closed)return;
+    if(!contextAlive()){close();return}
     const href=location.href;
     const modal=activeModal();
     const sig=modalSignature(modal);

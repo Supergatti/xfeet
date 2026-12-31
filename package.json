@@ -1,1 +1,1 @@
-{"name":"xfeet","version":"0.1.0","private":true,"type":"module","scripts":{"build":"node build.mjs"},"dependencies":{"onnxruntime-web":"1.22.0"}}
+{"name":"xfeet","version":"1.2.4","private":true,"type":"module","scripts":{"build":"node build.mjs"},"dependencies":{"onnxruntime-web":"1.22.0"}}

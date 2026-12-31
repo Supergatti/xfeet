@@ -11,7 +11,7 @@
 
 1. **边刷边筛，自动收进小图集**  
    打开任意 X 页面（主页、搜索页、博主媒体页），启动插件后往下滑，命中的图片会自动出现在右侧悬浮窗的缩略图网格里，并在原图上标出青绿色检测框。
-2. **一键跳回原图（滚远了也能找回）**  
+2. **定位原图**
    点击图集里的任意缩略图，或按 `Enter` / `Shift + Enter`，页面会自动滚到对应图片并居中高亮。哪怕 X 已经把旧帖子从页面里回收了，插件也会先滚回它原来的位置等 X 重新加载再定位。
 3. **自动识别姿势标签**  
    每张命中图片左下角会自动标出姿势类型（`抬脚`、`跪姿`、`站姿`、`坐姿`、`躺卧`、`特写`），方便一眼分辨。
@@ -35,9 +35,16 @@
 
 ---
 
-## 安装与使用步骤
+## 直接安装
 
-> 仓库里不包含大体积 AI 模型文件，首次使用需要先按下面步骤准备好模型并打包出 `extension/` 文件夹。
+1. 从 [GitHub Releases](https://github.com/Supergatti/xfeet/releases/latest) 下载附件中以 `xfeet-v` 开头的 ZIP。GitHub 自动生成的 Source code 压缩包只包含源码。
+2. 解压到固定目录，确认里面有 `manifest.json`、三个 ONNX 模型和运行库。
+3. 在 Chrome 打开 `chrome://extensions/`，在 Edge 打开 `edge://extensions/`。开启开发者模式，点击「加载已解压的扩展程序」，选择包含 `manifest.json` 的目录。
+4. 刷新已打开的 X 标签页，点击扩展图标。升级时用新版本替换原目录内容，重新加载扩展并刷新页面。
+
+下载页同时提供 `SHA256SUMS.txt`。可使用 PowerShell 的 `Get-FileHash .\xfeet-v1.2.4.zip -Algorithm SHA256` 核对文件。
+
+## 从源码构建
 
 ### 第 1 步：下载代码并安装依赖
 需要电脑已安装 [Node.js](https://nodejs.org/)（18 及以上版本）：
@@ -52,6 +59,8 @@ npm ci --ignore-scripts
 
 - **姿态模型**：`models/rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.onnx`（来源：[RTMLib / RTMW](https://github.com/Tau-J/rtmlib)）
 - **检测模型**：`models/footyolo_v8x_320.onnx`（由 [foot-yolov8x-v20](https://huggingface.co/vladmandic/yolo-detailers/blob/main/foot-yolov8x-v20.pt) 导出的 `320×320` ONNX）
+
+- **可选人体模型**：将兼容的 [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX) 模型放在 `models/yolox.onnx`，用于多人图片。
 
 ### 第 3 步：打包扩展
 ```bash
@@ -85,9 +94,9 @@ node build.mjs          # 默认：优先使用瘦身版模型（体积更小、
   1. 确认在 `chrome://extensions/` 里加载的是 **`extension/`** 目录，而不是 `src/`；  
   2. 更新代码并重新 `node build.mjs` 后，需要在扩展管理页点一下 **重新加载**，再刷新 X 网页。
 - **为什么默认用 CPU，不直接开显卡加速？**  
-  不同浏览器和显卡驱动对 WebGPU 兼容性差异较大，默认 CPU（WASM 多线程）能保证开箱即用、不黑屏不报错；想提速时点右上角 **`⚡ 尝试加速`** 即可一键测试切换。
+  不同浏览器和显卡驱动对 WebGPU 兼容性差异较大，默认 CPU（WASM 多线程）兼容性更好；想提速时点右上角 **`⚡ 尝试加速`** 即可一键测试切换。
 - **会上传我的图片或读取我的 X 账号吗？**  
-  不会。所有模型与推理引擎都打包在本地扩展里，仅在浏览器内部处理当前页面可见图片，不向任何第三方服务器发送数据。
+  不会。所有模型与推理引擎都打包在本地扩展里，仅在浏览器内部处理当前页面可见图片，通过 X 的图片域名 `pbs.twimg.com` 获取图片，在本地完成推理。插件不会把图片上传给外部推理服务。
 
 ---
 

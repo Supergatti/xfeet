@@ -1,6 +1,7 @@
 import * as ort from './ort.webgpu.bundle.min.mjs';
 const threads=self.crossOriginIsolated && !self.location.search
   ? Math.min(3,Math.max(1,Math.floor((navigator.hardwareConcurrency||2)/2))) : 1;
+ort.env.logLevel='error';
 ort.env.wasm.numThreads=threads;
 ort.env.wasm.proxy=false;
 ort.env.wasm.wasmPaths=new URL('./',import.meta.url).href;
@@ -24,24 +25,59 @@ const footCtx=footCanvas.getContext('2d',{willReadFrequently:true});
 
 let personSession=null, poseSession=null, footSession=null, personMissing=false, backend=null, failedGPU=false, fellBackThisRun=false;
 
+// FootYOLO Concat binds eight inputs plus its output. ORT 1.22 creates
+// its own device from env.webgpu.adapter, even if env.webgpu.device was set.
+const requiredBuffers=9;
 async function ensureWebGPUDevice(){
-  if(ort.env.webgpu.device || !navigator.gpu) return;
+  const env=ort.env.webgpu;
+  if(env.device){
+    if(!(env.device.limits.maxStorageBuffersPerShaderStage>=requiredBuffers))
+      throw Error('WebGPU 设备存储缓冲区不足');
+    return;
+  }
+  if(env.adapter)return;
   const adapter=await navigator.gpu.requestAdapter();
-  if(!adapter) throw Error('未检测到可用 WebGPU 适配器');
-  const requiredLimits={};
-  if(adapter.limits.maxStorageBuffersPerShaderStage>8){
-    requiredLimits.maxStorageBuffersPerShaderStage=Math.min(16, adapter.limits.maxStorageBuffersPerShaderStage);
-  }
-  if(adapter.limits.maxStorageBufferBindingSize){
-    requiredLimits.maxStorageBufferBindingSize=adapter.limits.maxStorageBufferBindingSize;
-  }
-  if(adapter.limits.maxBufferSize){
-    requiredLimits.maxBufferSize=adapter.limits.maxBufferSize;
-  }
-  ort.env.webgpu.device=await adapter.requestDevice({requiredLimits});
+  if(!(adapter?.limits.maxStorageBuffersPerShaderStage>=requiredBuffers))
+    throw Error('显卡不支持模型所需的 9 个存储缓冲区');
+  // Limit the override to this worker and preserve ORT's own features/limits.
+  env.adapter=new Proxy(adapter,{
+    get(target,key){
+      if(key==='requestDevice')return (options={})=>{
+        const limits=options.requiredLimits||{};
+        return target.requestDevice({...options,requiredLimits:{...limits,
+          maxStorageBuffersPerShaderStage:Math.max(requiredBuffers,limits.maxStorageBuffersPerShaderStage||0)
+        }});
+      };
+      const value=Reflect.get(target,key,target);
+      return typeof value==='function'?value.bind(target):value;
+    }
+  });
 }
 
+async function runChecked(sess,feeds){
+  if(backend!=='webgpu')return sess.run(feeds);
+  const device=ort.env.webgpu.device;
+  if(!(device?.limits.maxStorageBuffersPerShaderStage>=requiredBuffers))
+    throw Error('WebGPU 设备未启用所需的缓冲区数量');
+  device.pushErrorScope('validation');
+  let outputs;
+  try{
+    outputs=await sess.run(feeds);
+  }finally{
+    const error=await device.popErrorScope();
+    if(error && outputs){
+      for(const t of Object.values(outputs))t.dispose();
+      throw Error(error.message);
+    }
+  }
+  return outputs;
+}
+
+// Keep CPU verification separate so a miss does not rebuild every GPU session.
+let verificationSession=null;
 async function releaseAll(){
+  if(verificationSession)await verificationSession.release().catch(()=>{});
+  verificationSession=null;
   if(personSession)await personSession.release().catch(()=>{});
   if(poseSession)await poseSession.release().catch(()=>{});
   if(footSession)await footSession.release().catch(()=>{});
@@ -70,7 +106,7 @@ async function runSession(kind, inputName, tensor){
       });
       if(kind==='person')personSession=sess; else if(kind==='pose')poseSession=sess; else footSession=sess;
     }
-    const outputs=await sess.run({[inputName]:tensor});
+    const outputs=await runChecked(sess,{[inputName]:tensor});
     if(kind!=='person'){
       const first=Object.values(outputs)[0];
       if(!first.data.every(Number.isFinite) || !first.data.some(v=>v!==0)){
@@ -261,16 +297,25 @@ function decodeYolo(output,w,h,left,top,thresh){
   return keep;
 }
 
-async function runYolo(img, start, thresh){
-  const height=img.height-start;
-  const ratio=S/Math.max(img.width,height);
-  const w=Math.max(1,Math.round(img.width*ratio)), h=Math.max(1,Math.round(height*ratio));
+// Search the adjacent area at higher resolution. Only real detections
+// from the model can be merged, never a reflected copy of the first box.
+function adjacentRegion(img,box){
+  const width=Math.round(img.width*0.6),height=Math.round(img.height*0.6);
+  const x=(box.x+box.r<1)?img.width-width:0;
+  const y=Math.min(img.height-height,Math.max(0,Math.round(((box.y+box.b)*img.height-height)/2)));
+  return {x,y,width,height};
+}
+
+async function runYolo(img, start, thresh, verify=false, region=null){
+  const {x:offset,y:row,width,height}=region || {x:0,y:start,width:img.width,height:img.height-start};
+  const ratio=S/Math.max(width,height);
+  const w=Math.max(1,Math.round(width*ratio)), h=Math.max(1,Math.round(height*ratio));
   const left=(S-w)>>1, top=(S-h)>>1;
   footCtx.fillStyle='#727272';
   footCtx.fillRect(0,0,S,S);
   footCtx.save();
   if(start){footCtx.translate(left*2+w,0);footCtx.scale(-1,1)}
-  try{footCtx.drawImage(img,0,start,img.width,height,left,top,w,h)}
+  try{footCtx.drawImage(img,offset,row,width,height,left,top,w,h)}
   finally{footCtx.restore()}
   const rgba=footCtx.getImageData(0,0,S,S).data;
   const data=new Float32Array(3*F_PIXELS);
@@ -283,13 +328,20 @@ async function runYolo(img, start, thresh){
   const tensor=new ort.Tensor('float32',data,[1,3,S,S]);
   let outputs;
   try {
-    outputs=await runSession('foot','images',tensor);
+    if(verify){
+      verificationSession ??= await ort.InferenceSession.create(new URL('foot.onnx',import.meta.url).href,{
+        executionProviders:['wasm']
+      });
+      outputs=await verificationSession.run({images:tensor});
+    }else outputs=await runSession('foot','images',tensor);
     const output=outputs.boxes;
     const boxes=decodeYolo(output,w,h,left,top,thresh);
     for(const box of boxes){
       if(start) [box.x,box.r]=[1-box.r,1-box.x];
-      box.y=(start+box.y*height)/img.height;
-      box.b=(start+box.b*height)/img.height;
+      box.x=(offset+box.x*width)/img.width;
+      box.r=(offset+box.r*width)/img.width;
+      box.y=(row+box.y*height)/img.height;
+      box.b=(row+box.b*height)/img.height;
     }
     const scores=output.data.subarray(4*output.dims[2]);
     return {boxes, peak:scores.reduce((a,b)=>Math.max(a,b),0)};
@@ -314,7 +366,7 @@ async function detect({url,lower,gpu,precise}){
   try{
     await selectBackend(gpu);
     const t=performance.now();
-    let boxes=[], peak=0, pose='';
+    let boxes=[], peak=0, pose='', verified=false;
     if(lower){
       const y=await runYolo(img, Math.floor(img.height/2), 0.45);
       boxes=y.boxes; peak=y.peak;
@@ -335,27 +387,42 @@ async function detect({url,lower,gpu,precise}){
         const p=await runPose(img, null);
         boxes=p.boxes; peak=p.peak; upper=p.upper; pose=p.pose;
       }
-      const needYolo=precise
+      const needYolo=precise || boxes.length===1
         || (!boxes.length && (upper < 0.48 || peak >= 0.28))
         || (persons.length >= 2 && boxes.length < persons.length * 2);
       if(needYolo){
-        const y=await runYolo(img, 0, precise ? 0.40 : 0.45);
-        for(const b of y.boxes){
-          if(!boxes.some(k=>overlap(k,b)>0.5)) boxes.push(b);
-        }
-        peak=Math.max(peak, y.peak);
-        if(precise && !boxes.length && img.height >= 240){
-          const y2=await runYolo(img, Math.floor(img.height/2), 0.42);
-          for(const b of y2.boxes){
-            if(!boxes.some(k=>overlap(k,b)>0.5)) boxes.push(b);
+        function merge(result){
+          peak=Math.max(peak,result.peak);
+          for(const b of result.boxes){
+            if(!boxes.some(k=>overlap(k,b)>0.5))boxes.push(b);
           }
-          peak=Math.max(peak, y2.peak);
+        }
+        // A second distinct detection can use the precise threshold. Keep the
+        // fast first-hit threshold to avoid admitting weak standalone hits.
+        const full=await runYolo(img,0,0.40);
+        if(precise || boxes.length || full.peak>=0.45)merge(full);
+        else peak=Math.max(peak,full.peak);
+        if(precise && boxes.length<2 && img.height>=240){
+          merge(await runYolo(img,Math.floor(img.height/2),0.42));
+        }
+        if(precise && backend==='webgpu' && !boxes.length){
+          merge(await runYolo(img,0,0.40,true));
+          verified=true;
+        }
+        if(boxes.length===1 && Math.min(img.width,img.height)>=240){
+          const region=adjacentRegion(img,boxes[0]);
+          const extra=await runYolo(img,0,precise?0.40:0.45,verified,region);
+          // A crop can truncate the original object. Reject overlapping fragments.
+          const first=boxes[0];
+          const other=extra.boxes.find(b=>overlap(first,b)<0.20 &&
+            Math.abs((first.x+first.r)-(b.x+b.r))>Math.min(first.r-first.x,b.r-b.x));
+          if(other)merge({boxes:[other],peak:other.score});
         }
         if(boxes.length && !pose) pose='特写';
       }
     }
     return {
-      boxes, peak, pose,
+      boxes, peak, pose, verified, width:img.width, height:img.height,
       ms:Math.round(performance.now()-t),
       gpuActive:backend==='webgpu',
       gpuFallback:fellBackThisRun || gpuUnsupported,
