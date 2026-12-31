@@ -46,7 +46,7 @@ async function runSession(kind, inputName, tensor){
     }
     return outputs;
   } catch(error) {
-    if(backend==='wasm') throw error;
+    if(backend==='wasm') throw Error((kind==='pose'?'姿态模型':'足部模型')+'运行失败：'+error.message);
     failedGPU=true;
     fellBackThisRun=true;
     backend='wasm';
@@ -208,10 +208,15 @@ async function runYolo(img, start, thresh){
 async function detect({url,lower,gpu,precise}){
   fellBackThisRun=false;
   const gpuUnsupported=!!(gpu && (failedGPU || !navigator.gpu));
-  const response=await fetch(url,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
-    signal:AbortSignal.timeout(18000)});
-  if(!response.ok) throw Error('图片加载失败');
-  const img=await createImageBitmap(await response.blob());
+  let img;
+  try{
+    const response=await fetch(url,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
+      signal:AbortSignal.timeout(18000)});
+    if(!response.ok) throw Error('HTTP '+response.status);
+    img=await response.blob();
+  }catch(e){throw Error('图片下载失败：'+e.message)}
+  try{img=await createImageBitmap(img)}
+  catch(e){throw Error('图片解码失败：'+e.message)}
   try{
     await selectBackend(gpu);
     const t=performance.now();
