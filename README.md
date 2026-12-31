@@ -1,5 +1,11 @@
 # xfeet
 
+[![直接下载 xfeet v1.2.4 免编译版](download.svg)](https://github.com/Supergatti/xfeet/releases/download/v1.2.4/xfeet-v1.2.4.zip)
+
+**[下载完整 ZIP · 507 MiB](https://github.com/Supergatti/xfeet/releases/download/v1.2.4/xfeet-v1.2.4.zip)**　·　[安装步骤](#直接安装)　·　[版本记录与校验文件](https://github.com/Supergatti/xfeet/releases/latest)
+
+一个 ZIP 包含扩展、运行库和三个模型，无需编译或另装 Node.js、Python。解压后，在浏览器的扩展管理页开启开发者模式，点击「加载已解压的扩展程序」，选择含 `manifest.json` 的目录。
+
 一个运行在 Chrome / Edge 里的 **X（Twitter）离线识图筛选插件**。  
 刷时间线或搜索结果页时，点一下浏览器右上角的插件图标，它会自动扫描页面上的图片，把命中的图片画框高亮，并按顺序收进右上角的悬浮小图集，方便你像 `Ctrl + F` 一样逐张跳转、看大图或直达原帖。
 
@@ -43,6 +49,10 @@
 4. 刷新已打开的 X 标签页，点击扩展图标。升级时用新版本替换原目录内容，重新加载扩展并刷新页面。
 
 下载页同时提供 `SHA256SUMS.txt`。可使用 PowerShell 的 `Get-FileHash .\xfeet-v1.2.4.zip -Algorithm SHA256` 核对文件。
+
+### 为什么提供 ZIP？
+
+普通 Windows 和 macOS 用户无法在 Chrome 中直接安装 GitHub 托管的 CRX。请保留解压后的目录。移走或删除它会导致浏览器找不到扩展文件。详见 [Chrome 分发说明](https://developer.chrome.com/docs/extensions/how-to/distribute) 和 [Edge 本地加载指南](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading)。
 
 ## 从源码构建
 
