@@ -1,8 +1,8 @@
 # xfeet
 
-[![直接下载 xfeet v1.2.4 免编译版](download.svg)](https://github.com/Supergatti/xfeet/releases/download/v1.2.4/xfeet-v1.2.4.zip)
+[![直接下载 xfeet v1.2.5 免编译版](download.svg)](https://github.com/Supergatti/xfeet/releases/download/v1.2.5/xfeet-v1.2.5.zip)
 
-**[下载完整 ZIP · 507 MiB](https://github.com/Supergatti/xfeet/releases/download/v1.2.4/xfeet-v1.2.4.zip)**　·　[安装步骤](#直接安装)　·　[版本记录与校验文件](https://github.com/Supergatti/xfeet/releases/latest)
+**[下载完整 ZIP · 507 MiB](https://github.com/Supergatti/xfeet/releases/download/v1.2.5/xfeet-v1.2.5.zip)**　·　[安装步骤](#直接安装)　·　[版本记录与校验文件](https://github.com/Supergatti/xfeet/releases/latest)
 
 一个 ZIP 包含扩展、运行库和三个模型，无需编译或另装 Node.js、Python。解压后，在浏览器的扩展管理页开启开发者模式，点击「加载已解压的扩展程序」，选择含 `manifest.json` 的目录。
 
@@ -22,7 +22,7 @@
 3. **自动识别姿势标签**  
    每张命中图片左下角会自动标出姿势类型（`抬脚`、`跪姿`、`站姿`、`坐姿`、`躺卧`、`特写`），方便一眼分辨。
 4. **看大图 & 找原帖**  
-   鼠标移到缩略图上，点右上角 `⤢` 可以直接弹出带框高清大图；点 `↗` 会在新标签页打开原帖。
+   鼠标移到缩略图上，点右上角 `⤢` 可以查看高清大图。X 原生大图和插件预览都不显示检测框或方向箭头。点 `↗` 会在新标签页打开原帖。
 
 ---
 
@@ -48,7 +48,7 @@
 3. 在 Chrome 打开 `chrome://extensions/`，在 Edge 打开 `edge://extensions/`。开启开发者模式，点击「加载已解压的扩展程序」，选择包含 `manifest.json` 的目录。
 4. 刷新已打开的 X 标签页，点击扩展图标。升级时用新版本替换原目录内容，重新加载扩展并刷新页面。
 
-下载页同时提供 `SHA256SUMS.txt`。可使用 PowerShell 的 `Get-FileHash .\xfeet-v1.2.4.zip -Algorithm SHA256` 核对文件。
+下载页同时提供 `SHA256SUMS.txt`。可使用 PowerShell 的 `Get-FileHash .\xfeet-v1.2.5.zip -Algorithm SHA256` 核对文件。
 
 ### 为什么提供 ZIP？
 

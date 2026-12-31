@@ -1,7 +1,7 @@
 {
   "manifest_version":3,
   "name":"xfeet",
-  "version":"1.2.4",
+  "version":"1.2.5",
   "minimum_chrome_version":"116",
   "description":"自动发现并整理 X 时间线中的目标图片，本机离线运行，即装即用。",
   "action":{"default_title":"xfeet · 发现时间线图片"},

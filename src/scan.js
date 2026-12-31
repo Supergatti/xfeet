@@ -37,12 +37,6 @@
   .notice[hidden]{display:none}
   .box{position:fixed;box-sizing:border-box;border:2px solid #4af2c8;background:#4af2c81c;border-radius:6px;box-shadow:0 0 0 1px rgba(4,12,16,.65)}
   .box.current{border:3px solid #ff8fb1;background:#ff8fb120}
-  .card-hit{position:fixed;box-sizing:border-box;border:2px solid rgba(74,242,200,.78);border-radius:12px;box-shadow:inset 0 0 0 1px rgba(4,12,16,.45),0 0 10px rgba(74,242,200,.24);pointer-events:none}
-  .card-hit.current{border-color:#ff8fb1;box-shadow:inset 0 0 0 1px rgba(4,12,16,.45),0 0 14px rgba(255,143,177,.35)}
-  .edge-arrow{position:fixed;pointer-events:auto;cursor:pointer;width:24px;height:24px;min-width:0;padding:0;border-radius:999px;border:1.5px solid #4af2c8;background:rgba(9,13,20,.88);color:#6df7d4;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;line-height:1;box-shadow:0 4px 12px rgba(0,0,0,.55);transition:transform .12s,background .12s,color .12s}
-  .edge-arrow:hover{background:#4af2c8;color:#052018;transform:scale(1.12)}
-  .edge-arrow.current{border-color:#ff8fb1;color:#ff9ec0}
-  .edge-arrow.current:hover{background:#ff8fb1;color:#230712}
   .gal-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:10px;padding-top:9px;border-top:1px solid rgba(255,255,255,.08);font-size:12px;color:#cfd6e2;flex:none}
   .gal-actions{display:flex;align-items:center;gap:4px}
   .gal-actions button{height:24px;font-size:11px;padding:0 7px;border-radius:6px}
@@ -67,8 +61,6 @@
   .m-bar a:hover{background:rgba(255,255,255,.2)}
   .m-stage{position:relative;max-width:min(88vw,1100px);max-height:78vh;display:inline-flex;border-radius:11px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.65)}
   .m-stage img{display:block;max-width:min(88vw,1100px);max-height:78vh;width:auto;height:auto;object-fit:contain}
-  .m-boxes{position:absolute;inset:0;pointer-events:none}
-  .m-boxes .box{position:absolute}
   @keyframes rot{to{transform:rotate(360deg)}}
   @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}
   @keyframes slide{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
@@ -110,7 +102,7 @@
       <a id="mLink" target="_blank" rel="noopener noreferrer">打开原帖 ↗</a>
       <button id="mClose">关闭</button>
     </div>
-    <div class="m-stage"><img id="mImg" referrerpolicy="no-referrer"><div class="m-boxes" id="mBoxes"></div></div>
+    <div class="m-stage"><img id="mImg" referrerpolicy="no-referrer"></div>
   </div>`;
 
   const $=q=>root.querySelector(q), pageStates=new Map(), inferenceCache=new Map(), tileMap=new Map(), events=new AbortController();
@@ -214,18 +206,16 @@
     return null;
   }
 
-  function fitModeOf(img, style, inModal){
+  function fitModeOf(img, style){
     if(style.opacity==='0'){
       const bg=img.parentElement?.querySelector('div[style*="background-image"]') || img.previousElementSibling;
       if(bg){
         const bs=getComputedStyle(bg).backgroundSize;
         if(bs==='contain' || bs==='cover') return bs;
       }
-      if(inModal) return 'contain';
       if(img.closest('[data-testid="tweetPhoto"]')) return 'cover';
     }
-    if(style.objectFit==='cover' || style.objectFit==='contain') return style.objectFit;
-    return inModal ? 'contain' : style.objectFit;
+    return style.objectFit;
   }
 
   function modalSignature(modal){
@@ -341,16 +331,17 @@
     frame=requestAnimationFrame(()=>{
       frame=0;
       const layer=$('main');layer.replaceChildren();
-      const modal=activeModal();
+      // Never paint above a photo viewer, including during X route transitions.
+      if(previewKey || /\/status\/\d+\/(photo|video)\/\d+\/?$/.test(location.pathname) || activeModal())return;
       for(const key of state.hitOrder){
         const img=liveMap.get(key);
         if(!img || !img.isConnected || !img.naturalWidth)continue;
-        if(modal && !modal.contains(img))continue;
-        const clip=clipRectOf(img, !!modal);
+        if(img.closest('[aria-modal="true"],[role="dialog"]') || !urlOf(img) || mediaKey(urlOf(img))!==key)continue;
+        const clip=clipRectOf(img);
         if(!clip)continue;
         const rect=clip.imgRect;
         const style=getComputedStyle(img);
-        const fit=fitModeOf(img, style, !!modal);
+        const fit=fitModeOf(img, style);
         let w=rect.width,h=rect.height;
         if(fit==='cover'||fit==='contain'){
           const scale=(fit==='cover'?Math.max:Math.min)(w/img.naturalWidth,h/img.naturalHeight);
@@ -359,8 +350,6 @@
         const [px,py]=style.objectPosition.split(' ').map(v=>v.endsWith('%')?parseFloat(v)/100:.5);
         const ox=rect.left+(rect.width-w)*px,oy=rect.top+(rect.height-h)*py;
         const isCurrent=key===state.activeKey;
-        let hasOffscreen=false;
-        const arrows=new Map();
         for(const box of state.results.get(key)?.boxes||[]){
           const bx0=ox+w*box.x, by0=oy+h*box.y, bx1=ox+w*box.r, by1=oy+h*box.b;
           const x=Math.max(clip.left,bx0), y=Math.max(clip.top,by0);
@@ -373,30 +362,6 @@
             div.className=isCurrent?'box current':'box';
             div.style.cssText='left:'+x+'px;top:'+y+'px;width:'+visW+'px;height:'+visH+'px';
             layer.append(div);
-          } else {
-            hasOffscreen=true;
-            const cx=(bx0+bx1)/2, cy=(by0+by1)/2;
-            const clampX=Math.max(clip.left+16,Math.min(clip.right-16,cx));
-            const clampY=Math.max(clip.top+16,Math.min(clip.bottom-16,cy));
-            if(cx>clip.right || bx1>clip.right+4) arrows.set('R',{glyph:'→',ax:clip.right-16,ay:clampY});
-            else if(cx<clip.left || bx0<clip.left-4) arrows.set('L',{glyph:'←',ax:clip.left+16,ay:clampY});
-            else if(cy>clip.bottom || by1>clip.bottom+4) arrows.set('D',{glyph:'↓',ax:clampX,ay:clip.bottom-16});
-            else if(cy<clip.top || by0<clip.top-4) arrows.set('U',{glyph:'↑',ax:clampX,ay:clip.top+16});
-          }
-        }
-        if(hasOffscreen && clip.right-clip.left>=24 && clip.bottom-clip.top>=24){
-          const frameDiv=document.createElement('div');
-          frameDiv.className=isCurrent?'card-hit current':'card-hit';
-          frameDiv.style.cssText='left:'+clip.left+'px;top:'+clip.top+'px;width:'+(clip.right-clip.left)+'px;height:'+(clip.bottom-clip.top)+'px';
-          layer.append(frameDiv);
-          for(const {glyph,ax,ay} of arrows.values()){
-            const btn=document.createElement('button');
-            btn.type='button';
-            btn.className=isCurrent?'edge-arrow current':'edge-arrow';
-            btn.textContent=glyph;
-            btn.style.cssText='left:'+(ax-12)+'px;top:'+(ay-12)+'px';
-            btn.onclick=ev=>{ev.stopPropagation();cancelJump();state.activeKey=key;openPreview(key);update()};
-            layer.append(btn);
           }
         }
       }
@@ -481,16 +446,15 @@
     $('#mLink').href=rec.post||rec.url;
     $('#mLink').textContent=rec.post?'打开原帖 ↗':'打开原图 ↗';
     if($('#mImg').src!==rec.url)$('#mImg').src=rec.url;
-    const mBoxes=$('#mBoxes');mBoxes.replaceChildren();
-    for(const box of state.results.get(key)?.boxes||[]){
-      const d=document.createElement('div');
-      d.className='box';
-      d.style.cssText='left:'+(box.x*100)+'%;top:'+(box.y*100)+'%;width:'+((box.r-box.x)*100)+'%;height:'+((box.b-box.y)*100)+'%';
-      mBoxes.append(d);
-    }
+    $('main').replaceChildren();
     $('#modal').hidden=false;
   }
-  function closePreview(){previewKey=null;$('#modal').hidden=true;$('#mImg').removeAttribute('src')}
+  function closePreview(){
+    previewKey=null;
+    $('#modal').hidden=true;
+    $('#mImg').removeAttribute('src');
+    redraw();
+  }
 
   function cancelJump(){
     clearTimeout(jumpTimer);
